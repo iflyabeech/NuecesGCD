@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nueces River Water Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root{--bg:#0b1220;--panel:#121b2d;--panel2:#17233a;--text:#e8eefc;--muted:#9fb0cf;--accent:#48b5ff;--line:#243452;--good:#4cd17b;--warn:#ffc857;--bad:#ff6b6b;--critical:#b91c1c}
+    *{box-sizing:border-box} body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:linear-gradient(180deg,#08101d 0%, #0b1220 100%);color:var(--text)}
+    .wrap{max-width:1400px;margin:0 auto;padding:24px}.header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:20px}.title h1{margin:0;font-size:2rem}
+    .toolbar{display:flex;gap:8px;flex-wrap:wrap} button{background:var(--panel2);color:var(--text);border:1px solid var(--line);padding:10px 14px;border-radius:10px;cursor:pointer;font-weight:600} button.active{background:var(--accent);color:#04111f;border-color:transparent}
+    .status{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:20px}.stat,.chart-card{background:rgba(18,27,45,.95);border:1px solid var(--line);border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+    .stat{padding:16px 18px;min-width:220px;flex:1}.label{color:var(--muted);font-size:.9rem;margin-bottom:8px}.value{font-size:1.8rem;font-weight:800}.sub{margin-top:6px;color:var(--muted);font-size:.92rem}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px}.chart-card{padding:16px}.chart-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-bottom:10px}.chart-head h3{margin:0;font-size:1.1rem}.chart-head p{margin:4px 0 0 0;color:var(--muted);font-size:.9rem}
+    canvas{width:100%;height:320px}.pill{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;border:1px solid var(--line);background:#0e1829;color:var(--muted);font-size:.85rem}.dot{width:8px;height:8px;border-radius:999px;display:inline-block;background:var(--warn)}.error{background:#351717;color:#ffd2d2;border:1px solid #613030;padding:12px 14px;border-radius:12px;margin-bottom:16px;display:none}
+    @media (max-width:600px){.wrap{padding:14px}.grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div class="title"><h1>Nueces River Water Dashboard</h1></div>
+      <div class="toolbar">
+        <button class="range-btn active" data-range="24h">24 Hours</button>
+        <button class="range-btn" data-range="7d">7 Days</button>
+        <button class="range-btn" data-range="30d">30 Days</button>
+        <button id="refreshBtn">Refresh</button>
+      </div>
+    </div>
+    <div id="errorBox" class="error"></div>
+    <div class="status">
+      <div class="stat"><div class="label">Dashboard Status</div><div class="value" id="dashStatus">Loading…</div><div class="sub" id="dashSub">Reading saved data</div></div>
+      <div class="stat"><div class="label">Latest TDS</div><div class="value" id="latestTds">—</div><div class="sub" id="latestTdsSub">Waiting for data</div></div>
+      <div class="stat"><div class="label">TDS Status</div><div class="value" id="tdsStatus">—</div><div class="sub" id="tdsStatusSub">Threshold status</div></div>
+      <div class="stat"><div class="label">Data Window</div><div class="value" id="windowLabel">24 Hours</div><div class="sub" id="lastUpdated">No data loaded</div></div>
+    </div>
+    <div class="grid" id="chartsGrid"></div>
+  </div>
+  <script>
+    const FEEDS=[
+      {key:'tds',label:'TDS',unit:'ppm'},
+      {key:'ec',label:'Conductivity',unit:'µS/cm'},
+      {key:'temperature',label:'Temperature',unit:'°F'},
+      {key:'salinity',label:'Salinity',unit:'ppt'}
+    ];
+    const DATA_URL='data/latest.json';
+    const rangeLabels={'24h':'24 Hours','7d':'7 Days','30d':'30 Days'};
+    const rangeMs={'24h':24*60*60*1000,'7d':7*24*60*60*1000,'30d':30*24*60*60*1000};
+    let selectedRange='24h';
+    const chartMap=new Map();
+    function showError(m){const b=document.getElementById('errorBox');b.style.display='block';b.textContent=m}
+    function clearError(){const b=document.getElementById('errorBox');b.style.display='none';b.textContent=''}
+    function formatTime(ts,range){const d=new Date(ts);return range==='24h'?d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}):d.toLocaleString([], {month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit'});}
+    function normalizeFeed(data){if(!Array.isArray(data)) return []; return data.map(p=>({x:p.created_at,y:Number(p.value)})).filter(p=>p.x&&Number.isFinite(p.y)).sort((a,b)=>new Date(a.x)-new Date(b.x));}
+    function filterRange(points){const cutoff=Date.now()-rangeMs[selectedRange];return points.filter(p=>new Date(p.x).getTime()>=cutoff);}
+    function tdsSeverity(v){if(!Number.isFinite(v)) return {name:'—',detail:'Threshold status'};if(v<500)return{name:'Normal',detail:'Under 500 ppm'};if(v<1000)return{name:'Elevated',detail:'500–999 ppm'};if(v<2000)return{name:'High',detail:'1,000–1,999 ppm'};return{name:'Critical',detail:'2,000+ ppm'};}
+    function buildCards(){const g=document.getElementById('chartsGrid');g.innerHTML='';FEEDS.forEach(feed=>{const c=document.createElement('div');c.className='chart-card';c.innerHTML=`<div class="chart-head"><div><h3>${feed.label}</h3><p id="subtitle-${feed.key}">Loading latest value…</p></div><div class="pill"><span class="dot"></span>${feed.unit}</div></div><canvas id="chart-${feed.key}"></canvas>`;g.appendChild(c);});}
+    function createOrUpdateChart(feed,labels,values){const canvas=document.getElementById(`chart-${feed.key}`);const existing=chartMap.get(feed.key);const config={type:'line',data:{labels,datasets:[{label:`${feed.label} (${feed.unit})`,data:values,tension:0.22,pointRadius:selectedRange==='24h'?1.6:0.8,borderWidth:2,fill:false}]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:false}},scales:{x:{ticks:{color:'#9fb0cf',maxRotation:0,autoSkip:true},grid:{color:'rgba(36,52,82,.35)'}},y:{ticks:{color:'#9fb0cf'},grid:{color:'rgba(36,52,82,.35)'}}}}}; if(existing){existing.data.labels=labels;existing.data.datasets[0].data=values;existing.update();}else{chartMap.set(feed.key,new Chart(canvas,config));}}
+    async function refreshAll(){clearError();document.getElementById('dashStatus').textContent='Loading';document.getElementById('dashSub').textContent='Reading saved data';document.getElementById('windowLabel').textContent=rangeLabels[selectedRange];try{const res=await fetch(DATA_URL+'?t='+Date.now());if(!res.ok) throw new Error('Data file request failed ('+res.status+')');const raw=await res.json();const savedAt=raw._saved_at||null;FEEDS.forEach(feed=>{const points=filterRange(normalizeFeed(raw[feed.key]));const labels=points.map(p=>formatTime(p.x,selectedRange));const values=points.map(p=>p.y);const latest=points[points.length-1];document.getElementById('subtitle-'+feed.key).textContent=latest?`Latest: ${latest.y.toLocaleString()} ${feed.unit}`:'No data in selected range';createOrUpdateChart(feed,labels,values);});const tdsPoints=filterRange(normalizeFeed(raw.tds));const latest=tdsPoints[tdsPoints.length-1];const sev=tdsSeverity(latest?.y);document.getElementById('latestTds').textContent=latest?`${latest.y.toLocaleString()} ppm`:'—';document.getElementById('latestTdsSub').textContent=latest?`Latest reading: ${new Date(latest.x).toLocaleString()}`:'Waiting for data';document.getElementById('tdsStatus').textContent=sev.name;document.getElementById('tdsStatusSub').textContent=sev.detail;document.getElementById('lastUpdated').textContent=savedAt?`Saved ${new Date(savedAt).toLocaleString()}`:'No saved data timestamp';document.getElementById('dashStatus').textContent='Online';document.getElementById('dashSub').textContent='Graphs loaded successfully';}catch(err){document.getElementById('dashStatus').textContent='Error';document.getElementById('dashSub').textContent='Could not load saved data';showError(err.message);}}
+    document.querySelectorAll('.range-btn').forEach(btn=>btn.addEventListener('click',()=>{document.querySelectorAll('.range-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active');selectedRange=btn.dataset.range;refreshAll();}));
+    document.getElementById('refreshBtn').addEventListener('click',refreshAll);
+    buildCards();refreshAll();
+  </script>
+</body>
+</html>
